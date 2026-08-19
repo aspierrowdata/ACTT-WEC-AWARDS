@@ -1,0 +1,357 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+//
+// ENUMS
+//
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  REVIEWER
+  CONTENT_MANAGER
+}
+
+enum CategoryStatus {
+  ACTIVE
+  DRAFT
+  ARCHIVED
+}
+
+enum InstitutionStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum SectorStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum NominationType {
+  INDIVIDUAL
+  TEAM
+  INSTITUTIONAL
+}
+
+enum NominationStatus {
+  DRAFT
+  PENDING
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  WITHDRAWN
+  PUBLISHED
+}
+
+enum DocumentVisibility {
+  PRIVATE
+  PUBLIC
+}
+
+enum ImportantDateKind {
+  NOMINATIONS_OPEN
+  NOMINATIONS_CLOSE
+  VERIFICATION
+  NOMINEES_ANNOUNCED
+  VOTING_OPENS
+  VOTING_CLOSES
+  AWARDS_CEREMONY
+  CUSTOM
+}
+
+enum VotingStatus {
+  NOT_STARTED
+  OPEN
+  CLOSED
+  ANNOUNCED
+}
+
+enum FaqStatus {
+  PUBLISHED
+  DRAFT
+}
+
+enum ContactMessageStatus {
+  NEW
+  READ
+  REPLIED
+  ARCHIVED
+}
+
+//
+// CORE TABLES
+//
+
+model User {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email        String   @unique
+  name         String
+  passwordHash String?  @map("password_hash")
+  role         UserRole @default(ADMIN)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  statusChanges NominationStatusHistory[] @relation("StatusChangedBy")
+  activityLogs  ActivityLog[]
+
+  @@index([role])
+  @@index([isActive])
+  @@map("users")
+}
+
+model AwardCategory {
+  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name             String
+  slug             String         @unique
+  shortDescription String         @map("short_description")
+  fullDescription  String?        @map("full_description") @db.Text
+  eligibility      String?        @db.Text
+  criteria         String?        @db.Text
+  imageUrl         String?        @map("image_url")
+  status           CategoryStatus @default(ACTIVE)
+  displayOrder     Int            @default(0) @map("display_order")
+  isDemo           Boolean        @default(false) @map("is_demo")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  nominations Nomination[]
+  nominees    Nominee[]
+
+  @@index([status])
+  @@index([displayOrder])
+  @@map("award_categories")
+}
+
+model Institution {
+  id        String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  type      String?           // e.g. University, College, NGO
+  location  String?
+  status    InstitutionStatus @default(ACTIVE)
+  createdAt DateTime          @default(now()) @map("created_at")
+  updatedAt DateTime          @updatedAt @map("updated_at")
+
+  nominations Nomination[]
+
+  @@index([status])
+  @@map("institutions")
+}
+
+model Sector {
+  id          String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name        String       @unique
+  description String?      @db.Text
+  status      SectorStatus @default(ACTIVE)
+  createdAt   DateTime     @default(now()) @map("created_at")
+  updatedAt   DateTime     @updatedAt @map("updated_at")
+
+  nominations Nomination[]
+
+  @@index([status])
+  @@map("sectors")
+}
+
+model Nomination {
+  id                String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  publicReference   String           @unique @map("public_reference") // ACTT-2026-XXXX
+  categoryId        String           @map("category_id") @db.Uuid
+  category          AwardCategory    @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  nominationType    NominationType   @default(INDIVIDUAL) @map("nomination_type")
+
+  // Optional FKs for normalized relations
+  sectorId          String?          @map("sector_id") @db.Uuid
+  sector            Sector?          @relation(fields: [sectorId], references: [id], onDelete: SetNull)
+  institutionId     String?          @map("institution_id") @db.Uuid
+  institution       Institution?     @relation(fields: [institutionId], references: [id], onDelete: SetNull)
+
+  // Nominee information (denormalized for submission fidelity + normalized link optional)
+  nomineeName        String           @map("nominee_name")
+  nomineeEmail       String?          @map("nominee_email")
+  nomineePhone       String?          @map("nominee_phone")
+  nomineeInstitution String?          @map("nominee_institution")
+  nomineeDepartment  String?          @map("nominee_department")
+  nomineeBio         String?          @map("nominee_bio") @db.Text
+  nomineeImageUrl    String?          @map("nominee_image_url")
+
+  // Narrative fields
+  achievements            String  @db.Text
+  impact                  String  @db.Text
+  leadershipContribution  String  @map("leadership_contribution") @db.Text
+  supportingEvidence      String? @map("supporting_evidence") @db.Text
+
+  // Nominator information
+  nominatorName         String  @map("nominator_name")
+  nominatorEmail        String  @map("nominator_email")
+  nominatorPhone        String? @map("nominator_phone")
+  nominatorRelationship String? @map("nominator_relationship")
+  nominatorInstitution  String? @map("nominator_institution")
+
+  // Workflow
+  status          NominationStatus @default(PENDING)
+  submissionDate  DateTime         @default(now()) @map("submission_date")
+  reviewDate      DateTime?        @map("review_date")
+  publicationDate DateTime?        @map("publication_date")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  documents     NominationDocument[]
+  statusHistory NominationStatusHistory[]
+  nominee       Nominee?
+
+  @@index([categoryId])
+  @@index([sectorId])
+  @@index([institutionId])
+  @@index([status])
+  @@index([nominationType])
+  @@index([submissionDate])
+  @@map("nominations")
+}
+
+model Nominee {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nominationId  String   @unique @map("nomination_id") @db.Uuid
+  nomination    Nomination @relation(fields: [nominationId], references: [id], onDelete: Cascade)
+
+  // Denormalized for public listing performance
+  categoryId    String?  @map("category_id") @db.Uuid
+  category      AwardCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+
+  displayName   String   @map("display_name")
+  slug          String   @unique
+  bio           String?  @db.Text
+  imageUrl      String?  @map("image_url")
+  isPublished   Boolean  @default(false) @map("is_published")
+  publishedAt   DateTime? @map("published_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([categoryId])
+  @@index([isPublished])
+  @@map("nominees")
+}
+
+model NominationDocument {
+  id           String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nominationId String             @map("nomination_id") @db.Uuid
+  nomination   Nomination         @relation(fields: [nominationId], references: [id], onDelete: Cascade)
+  fileName     String             @map("file_name")
+  fileType     String             @map("file_type")
+  storagePath  String             @map("storage_path") // private path, never exposed directly
+  fileSize     Int                @map("file_size")
+  visibility   DocumentVisibility @default(PRIVATE)
+  createdAt    DateTime           @default(now()) @map("created_at")
+
+  @@index([nominationId])
+  @@index([visibility])
+  @@map("nomination_documents")
+}
+
+model NominationStatusHistory {
+  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  nominationId   String            @map("nomination_id") @db.Uuid
+  nomination     Nomination        @relation(fields: [nominationId], references: [id], onDelete: Cascade)
+  previousStatus NominationStatus? @map("previous_status")
+  newStatus      NominationStatus  @map("new_status")
+  changedById    String?           @map("changed_by_id") @db.Uuid
+  changedBy      User?             @relation("StatusChangedBy", fields: [changedById], references: [id], onDelete: SetNull)
+  note           String?           @db.Text
+  createdAt      DateTime          @default(now()) @map("created_at")
+
+  @@index([nominationId])
+  @@index([changedById])
+  @@index([createdAt])
+  @@map("nomination_status_history")
+}
+
+model ImportantDate {
+  id          String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  label       String
+  slug        String            @unique
+  kind        ImportantDateKind @default(CUSTOM)
+  date        DateTime
+  description String?           @db.Text
+  displayOrder Int              @default(0) @map("display_order")
+  createdAt   DateTime          @default(now()) @map("created_at")
+  updatedAt   DateTime          @updatedAt @map("updated_at")
+
+  @@index([kind])
+  @@index([date])
+  @@map("important_dates")
+}
+
+model SiteSettings {
+  id                String       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  awardsName        String       @default("ACTT-WEC Prestige Awards") @map("awards_name")
+  awardsYear        String       @default("2026") @map("awards_year")
+  logoUrl           String?      @map("logo_url")
+  heroTitle         String?      @map("hero_title")
+  heroSubtitle      String?      @map("hero_subtitle") @db.Text
+  heroContent       Json?        @map("hero_content")
+  contactEmail      String?      @map("contact_email")
+  contactPhone      String?      @map("contact_phone")
+  contactAddress    String?      @map("contact_address") @db.Text
+  socialLinks       Json?        @map("social_links")
+  externalVotingUrl String?      @map("external_voting_url")
+  votingStatus      VotingStatus @default(NOT_STARTED) @map("voting_status")
+  updatedAt         DateTime     @updatedAt @map("updated_at")
+  createdAt         DateTime     @default(now()) @map("created_at")
+
+  @@map("site_settings")
+}
+
+model Faq {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  question     String
+  answer       String    @db.Text
+  category     String?
+  displayOrder Int       @default(0) @map("display_order")
+  status       FaqStatus @default(PUBLISHED)
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@index([displayOrder])
+  @@map("faqs")
+}
+
+model ContactMessage {
+  id        String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  email     String
+  subject   String?
+  message   String               @db.Text
+  status    ContactMessageStatus @default(NEW)
+  createdAt DateTime             @default(now()) @map("created_at")
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([email])
+  @@map("contact_messages")
+}
+
+model ActivityLog {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String?  @map("user_id") @db.Uuid
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action     String   // e.g. nomination.approved, category.created
+  entityType String   @map("entity_type")
+  entityId   String?  @map("entity_id") @db.Uuid
+  metadata   Json?
+  ipAddress  String?  @map("ip_address")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("activity_logs")
+}
